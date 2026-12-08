@@ -3,9 +3,16 @@ package replica
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"sync"
 )
+
+// ErrInUse means another process already has this replica's log open.
+// Two processes sharing one log (or one replica ID) would write overlapping
+// records and reuse stroke IDs, so the second one must refuse to start.
+var ErrInUse = errors.New("replica log is already in use by another process")
 
 // record is one line of the on-disk log: either an op this replica has
 // applied (its own or a remote one) or the relay's ack of our own ops.
@@ -16,18 +23,35 @@ type record struct {
 }
 
 // log is an append-only, fsynced JSON-lines file. Each record is written in a
-// single write ending in '\n', so a crash can only leave a torn final line,
-// which openLog discards.
+// single append-mode write ending in '\n', so a crash can only leave a torn
+// final line, which openLog discards. A lock held for the life of the log
+// keeps a second process from opening it.
 type log struct {
-	f *os.File
+	f    *os.File
+	lock *fileLock
+	once sync.Once
 }
 
-// openLog opens (creating if needed) the log at path and returns every intact
-// record in it. A torn final line (no trailing newline) is truncated away.
+// openLog takes the log's lock, opens (creating if needed) the log at path and
+// returns every intact record in it. A torn final line (no trailing newline)
+// is truncated away. The lock is released by the operating system if the
+// process dies, so a crash never leaves a stale lock behind.
 func openLog(path string) (*log, []record, error) {
+	lock, err := lockFile(path + ".lock")
+	if err != nil {
+		if errors.Is(err, ErrInUse) {
+			return nil, nil, fmt.Errorf("%w: %s", ErrInUse, path)
+		}
+		return nil, nil, err
+	}
+	fail := func(err error) (*log, []record, error) {
+		lock.unlock()
+		return nil, nil, err
+	}
+
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, nil, err
+		return fail(err)
 	}
 
 	var recs []record
@@ -40,26 +64,26 @@ func openLog(path string) (*log, []record, error) {
 		}
 		var r record
 		if err := json.Unmarshal(rest[:i], &r); err != nil {
-			return nil, nil, fmt.Errorf("corrupt log %s at byte %d: %w", path, valid, err)
+			return fail(fmt.Errorf("corrupt log %s at byte %d (%v): move the file aside and restart; "+
+				"the replica will rebuild from the relay", path, valid, err))
 		}
 		recs = append(recs, r)
 		valid += i + 1
 		rest = rest[i+1:]
 	}
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	// Drop a torn tail before opening in append mode (append-only handles
+	// cannot truncate on Windows).
+	if valid < len(data) {
+		if err := os.Truncate(path, int64(valid)); err != nil {
+			return fail(err)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return nil, nil, err
+		return fail(err)
 	}
-	if err := f.Truncate(int64(valid)); err != nil {
-		f.Close()
-		return nil, nil, err
-	}
-	if _, err := f.Seek(int64(valid), 0); err != nil {
-		f.Close()
-		return nil, nil, err
-	}
-	return &log{f: f}, recs, nil
+	return &log{f: f, lock: lock}, recs, nil
 }
 
 // append durably writes one record. It returns only after fsync succeeds.
@@ -75,4 +99,12 @@ func (l *log) append(r record) error {
 	return l.f.Sync()
 }
 
-func (l *log) close() error { return l.f.Close() }
+// close closes the file and releases the lock. It is safe to call twice.
+func (l *log) close() error {
+	var err error
+	l.once.Do(func() {
+		err = l.f.Close()
+		l.lock.unlock()
+	})
+	return err
+}

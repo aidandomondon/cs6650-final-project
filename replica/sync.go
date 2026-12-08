@@ -78,6 +78,16 @@ func (c *Client) Hash() string   { c.mu.Lock(); defer c.mu.Unlock(); return c.r.
 func (c *Client) Pending() []Op  { c.mu.Lock(); defer c.mu.Unlock(); return c.r.Pending() }
 func (c *Client) Ops() []Op      { c.mu.Lock(); defer c.mu.Unlock(); return c.r.Ops() }
 
+// Pixels returns the filled pixels of the board (union of all strokes).
+func (c *Client) Pixels() map[[2]int]struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.r.Pixels()
+}
+
+// HasRelay reports whether a relay URL was configured.
+func (c *Client) HasRelay() bool { return c.url != "" }
+
 // Connected reports whether a relay session is currently established.
 func (c *Client) Connected() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.connected }
 

@@ -3,7 +3,10 @@
 // over WebSocket (hello/catchup/ops/ack); `export` / `import` can also move ops
 // between replicas through files.
 //
-//	replica -id alice -dir ./data -relay ws://localhost:8080/ws
+//	replica -id alice -dir ./data -relay ws://localhost:8080/ws [-ui 127.0.0.1:9000]
+//
+// With -ui, open the printed address in a browser to draw on a canvas. The page
+// talks only to this process; this process talks to the relay.
 //
 // Commands (one per line on stdin):
 //
@@ -26,22 +29,26 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aidandomondon/cs6650-final-project/replica"
+	"github.com/aidandomondon/cs6650-final-project/replica/ui"
 )
 
 func main() {
 	id := flag.String("id", "", "replica ID (required)")
 	dir := flag.String("dir", "data", "directory for the replica's op log")
 	relay := flag.String("relay", "", "relay WebSocket URL, e.g. ws://localhost:8080/ws (empty = offline only)")
+	uiAddr := flag.String("ui", "", "serve the browser canvas on this address, e.g. 127.0.0.1:9000 (empty = no UI)")
 	flag.Parse()
 	if *id == "" {
-		fmt.Fprintln(os.Stderr, "usage: replica -id <name> [-dir <dir>]")
+		fmt.Fprintln(os.Stderr, "usage: replica -id <name> [-dir <dir>] [-relay <ws url>] [-ui <addr>]")
 		os.Exit(2)
 	}
 	if err := os.MkdirAll(*dir, 0o755); err != nil {
@@ -53,6 +60,17 @@ func main() {
 	}
 	c := replica.NewClient(r, *relay, func(f string, a ...any) { fmt.Printf("\n["+f+"]\n> ", a...) })
 	defer c.Close()
+
+	if *uiAddr != "" {
+		srv := &http.Server{Addr: *uiAddr, Handler: ui.Handler(c), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintln(os.Stderr, "ui:", err)
+				os.Exit(1)
+			}
+		}()
+		fmt.Printf("canvas: http://%s\n", *uiAddr)
+	}
 
 	fmt.Printf("replica %s ready (%d ops loaded). type 'quit' to exit.\n", *id, c.Status().Ops)
 	sc := bufio.NewScanner(os.Stdin)
@@ -149,6 +167,12 @@ func main() {
 		default:
 			fmt.Println("unknown command:", f[0])
 		}
+	}
+	// stdin closed (not 'quit'): with a UI, keep serving until Ctrl+C.
+	if *uiAddr != "" {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt)
+		<-sig
 	}
 }
 
