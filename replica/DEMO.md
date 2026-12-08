@@ -57,6 +57,28 @@ Press Ctrl+C in all three tabs first. Windows will not delete a log while a repl
 Remove-Item -Recurse -Force C:\Users\shraa\cs6650-final-project\replica\uitest
 ```
 
+## Scripted demo (one command, no browser)
+
+Starts the real relay, runs Alice and Bob, takes Alice offline, reconnects, restarts her from her log, and checks that the boards match at each step. It prints PASS or FAIL for each check and exits 0 only if everything passes.
+
+```powershell
+cd C:\Users\shraa\cs6650-final-project\replica
+```
+```powershell
+go run ./cmd/demo
+```
+
+It builds the relay from `..\..\relay-wt\sync` by default. Other options:
+
+| Flag | Meaning |
+|---|---|
+| `-relay-dir <path>` | Folder of the relay module (has `cmd/relay`) |
+| `-relay-url ws://localhost:18082/ws` | Use a relay that is already running instead of starting one |
+| `-online N` | Strokes each replica draws while both are online (default 20) |
+| `-offline N` | Strokes each replica draws while Alice is offline (default 50) |
+
+It also prints timings: how long a stroke takes to appear on the other replica, and how long catch-up takes after reconnect.
+
 ## Your own private board
 
 Leave out `-relay`. The Go online button stays greyed out and the board is saved only in your data folder.
