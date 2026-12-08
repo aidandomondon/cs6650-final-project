@@ -7,8 +7,8 @@ type Grid struct {
 }
 
 // Fills in the specified points on the board.
-func (g *Grid) AddStroke(s Stroke) {
-	for coor := range s.Pixels.All() {
+func (g *Grid) AddStroke(s *Stroke) {
+	for coor := range (*s).Pixels.All() {
 		(*g).FilledPixels.Add(coor)
 	}
 }
