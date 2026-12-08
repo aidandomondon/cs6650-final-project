@@ -7,7 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	"github.com/aidandomondon/cs6650-final-project/crdt"
 )
+
+// Board size passed to the CRDT core. Rendering is an unclipped union of
+// strokes, so this is informational; the UI draws a 120x80 grid.
+const boardW, boardH = 120, 80
 
 // ErrCollision means two different ops claimed the same (ReplicaID, Seq).
 // With a grow-only set keyed by that ID, silently keeping one of them would
@@ -15,7 +21,9 @@ import (
 var ErrCollision = errors.New("op id collision: same (replica, seq) with different content")
 
 // Replica holds the full local state: every op it knows about, backed by a
-// durable log. Edits go to the log first, then to memory, so drawing works
+// durable log. The drawing state itself (strokes, Lamport clock, rendering)
+// lives in the CRDT core, crdt.Board; Replica adds what the core lacks: stroke
+// IDs, dedupe, the version vector, the durable log and the offline queue. Edits go to the log first, then to memory, so drawing works
 // with no network at all. It is not safe for concurrent use; wrap it in a
 // mutex (or own it from one goroutine) when the sync client is added.
 type Replica struct {
@@ -23,7 +31,7 @@ type Replica struct {
 	log     *log
 	ops     map[string]Op  // all known ops by Key()
 	vv      map[string]int // contiguous ops held per replica (next expected seq)
-	lamport int
+	board   *crdt.Board // CRDT core: strokes, Lamport clock (board.Seq), rendering
 	nextSeq int // next sequence number for our own ops
 	acked   int // relay holds our ops with seq < acked
 }
@@ -39,7 +47,8 @@ func Open(id, path string) (*Replica, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Replica{id: id, log: l, ops: map[string]Op{}, vv: map[string]int{}}
+	r := &Replica{id: id, log: l, ops: map[string]Op{}, vv: map[string]int{}, board: crdt.NewBoard(boardW, boardH)}
+	r.board.AdvanceSeq(1) // Lamport timestamps start at 1 (the core's clock starts at 0)
 	for _, rec := range recs {
 		switch rec.T {
 		case "op":
@@ -70,7 +79,7 @@ func (r *Replica) ID() string { return r.id }
 // Draw records a new local stroke. The op is written to the log (and fsynced)
 // before the counter advances or the op becomes visible.
 func (r *Replica) Draw(pixels [][2]int) (Op, error) {
-	op := Op{ReplicaID: r.id, Seq: r.nextSeq, Lamport: r.lamport + 1, Pixels: append([][2]int(nil), pixels...)}
+	op := Op{ReplicaID: r.id, Seq: r.nextSeq, Lamport: r.board.Seq, Pixels: append([][2]int(nil), pixels...)}
 	if err := r.log.append(record{T: "op", Op: &op}); err != nil {
 		return Op{}, err
 	}
@@ -115,8 +124,14 @@ func (r *Replica) insert(op Op) {
 		}
 		r.vv[op.ReplicaID]++
 	}
-	if op.Lamport > r.lamport {
-		r.lamport = op.Lamport
+	coords := make([]crdt.CoordinatePair, len(op.Pixels))
+	for i, p := range op.Pixels {
+		coords[i] = crdt.CoordinatePair{X: p[0], Y: p[1]}
+	}
+	r.board.Merge(&crdt.Stroke{Pixels: crdt.NewSet(coords), LamportTimestamp: op.Lamport})
+	// Lamport rule: our clock moves past every timestamp we have seen.
+	if op.Lamport >= r.board.Seq {
+		r.board.AdvanceSeq(op.Lamport + 1)
 	}
 	if op.ReplicaID == r.id && op.Seq >= r.nextSeq {
 		r.nextSeq = op.Seq + 1
@@ -190,11 +205,10 @@ func (r *Replica) Ops() []Op {
 
 // Pixels returns the set of filled pixels on the board (union of all strokes).
 func (r *Replica) Pixels() map[[2]int]struct{} {
-	g := map[[2]int]struct{}{}
-	for _, op := range r.ops {
-		for _, p := range op.Pixels {
-			g[p] = struct{}{}
-		}
+	grid := r.board.Render()
+	g := make(map[[2]int]struct{}, grid.FilledPixels.Length())
+	for p := range grid.FilledPixels.All() {
+		g[[2]int{p.X, p.Y}] = struct{}{}
 	}
 	return g
 }
@@ -236,7 +250,7 @@ type Status struct {
 func (r *Replica) Status() Status {
 	return Status{
 		ID: r.id, Ops: len(r.ops), Pixels: len(r.Pixels()), Pending: len(r.Pending()),
-		Acked: r.acked, NextSeq: r.nextSeq, Lamport: r.lamport,
+		Acked: r.acked, NextSeq: r.nextSeq, Lamport: r.board.Seq - 1,
 		VV: r.VersionVector(), Hash: r.Hash(),
 	}
 }
