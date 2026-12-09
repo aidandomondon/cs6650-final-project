@@ -1,5 +1,5 @@
 // Package relay is the store-and-forward server. It keeps every op in a
-// store.Store and forwards new ops to all connected replicas. It never looks
+// store.OpLog and forwards new ops to all connected replicas. It never looks
 // inside a stroke or makes a merge decision. replicas do all merging.
 package relay
 
@@ -17,11 +17,10 @@ import (
 )
 
 type Options struct {
-	SendBuffer      int           
+	SendBuffer      int
 	CatchupChunk    int           // max ops per catchup message
 	HelloTimeout    time.Duration // a client must send hello within this time
 	WriteTimeout    time.Duration // max time to write one message
-	PingInterval    time.Duration // keepalive; must be shorter than the ALB idle timeout
 	MaxMessageBytes int64         // largest message accepted from a client
 }
 
@@ -31,14 +30,13 @@ func DefaultOptions() Options {
 		CatchupChunk:    500,
 		HelloTimeout:    10 * time.Second,
 		WriteTimeout:    5 * time.Second,
-		PingInterval:    20 * time.Second,
 		MaxMessageBytes: 8 << 20, // 8 MiB: room for a big offline replay
 	}
 }
 
 // Hub tracks connected clients and routes messages between them.
 type Hub struct {
-	store store.Store
+	store *store.OpLog
 	log   *slog.Logger
 	opts  Options
 
@@ -46,7 +44,7 @@ type Hub struct {
 	clients map[*client]struct{}
 }
 
-func New(st store.Store, log *slog.Logger, opts Options) *Hub {
+func New(st *store.OpLog, log *slog.Logger, opts Options) *Hub {
 	return &Hub{store: st, log: log, opts: opts, clients: map[*client]struct{}{}}
 }
 
@@ -60,16 +58,15 @@ type client struct {
 	cancel context.CancelFunc // disconnects the client
 }
 
-
 // ServeWS handles a replica connection for its entire lifetime.
 //
 // The connection follows this initial handshake:
-//   1. The replica sends hello{replicaId, vv}.
-//   2. The relay sends zero or more catchup{ops, done=false} messages,
-//      followed by a final catchup{ops, done=true} message.
-//   3. The relay sends ack{vv: {replicaId: n}}, where n is the number
-//      of the replica's own operations currently held by the relay.
-//   4. Both sides exchange ops and ack messages until the connection closes.
+//  1. The replica sends hello{replicaId, vv}.
+//  2. The relay sends zero or more catchup{ops, done=false} messages,
+//     followed by a final catchup{ops, done=true} message.
+//  3. The relay sends ack{vv: {replicaId: n}}, where n is the number
+//     of the replica's own operations currently held by the relay.
+//  4. Both sides exchange ops and ack messages until the connection closes.
 //
 // Live operation broadcasts may be interleaved with catchup messages,
 // including arriving before the catchup completes. As a result, an operation
@@ -78,7 +75,7 @@ type client struct {
 // idempotent, so duplicate delivery is safe.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, 
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		h.log.Warn("ws accept failed", "remote", r.RemoteAddr, "err", err)
@@ -104,7 +101,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	connectedAt := time.Now()
 	h.log.Info("connect", "replica", c.id, "remote", c.remote, "vv", hello.VV)
 
-	// 2. Register BEFORE computing the catch-up. 
+	// 2. Register BEFORE computing the catch-up.
 	h.register(c)
 	defer func() {
 		h.unregister(c)
@@ -233,8 +230,6 @@ func (h *Hub) enqueue(ctx context.Context, c *client, m protocol.Message) bool {
 // writeLoop is the only goroutine that writes to c.conn.
 func (h *Hub) writeLoop(ctx context.Context, c *client) {
 	defer c.cancel()
-	ping := time.NewTicker(h.opts.PingInterval)
-	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -242,13 +237,6 @@ func (h *Hub) writeLoop(ctx context.Context, c *client) {
 		case b := <-c.send:
 			wctx, cancel := context.WithTimeout(ctx, h.opts.WriteTimeout)
 			err := c.conn.Write(wctx, websocket.MessageText, b)
-			cancel()
-			if err != nil {
-				return
-			}
-		case <-ping.C:
-			pctx, cancel := context.WithTimeout(ctx, h.opts.WriteTimeout)
-			err := c.conn.Ping(pctx)
 			cancel()
 			if err != nil {
 				return
@@ -288,16 +276,6 @@ func (h *Hub) Stats() Stats {
 		s.Replicas = append(s.Replicas, c.id)
 	}
 	return s
-}
-
-// Shutdown disconnects every client, e.g. on SIGTERM during an ECS deploy.
-// Clients reconnect to the new task and catch up from the store.
-func (h *Hub) Shutdown() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for c := range h.clients {
-		go c.conn.Close(websocket.StatusGoingAway, "relay shutting down")
-	}
 }
 
 func readMessage(ctx context.Context, conn *websocket.Conn) (protocol.Message, error) {
