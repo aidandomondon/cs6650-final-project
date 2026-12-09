@@ -14,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/gin-gonic/gin"
@@ -65,7 +66,12 @@ func openStore(ctx context.Context, kind, table string, log *slog.Logger) (*stor
 	case "memory":
 		return store.NewMemory(), nil
 	case "dynamo":
-		cfg, err := config.LoadDefaultConfig(ctx)
+		cfg, err := config.LoadDefaultConfig(ctx,
+			// A DynamoDB call stuck on a dead connection fails after 3s instead
+			// of hanging; the SDK treats the timeout as retryable and tries again.
+			config.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(3*time.Second)),
+			config.WithRetryMaxAttempts(5), // default is 3
+		)
 		if err != nil {
 			return nil, fmt.Errorf("aws config: %w", err)
 		}
