@@ -35,7 +35,6 @@ func main() {
 	storeKind := env("STORE", "memory")
 	table := env("DYNAMO_TABLE", "whiteboard-ops")
 
-	// JSON logs to stdout: CloudWatch Logs Insights can query the fields.
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	st, err := openStore(context.Background(), storeKind, table, log)
@@ -68,7 +67,7 @@ func openStore(ctx context.Context, kind, table string, log *slog.Logger) (*stor
 	case "dynamo":
 		cfg, err := config.LoadDefaultConfig(ctx,
 			// A DynamoDB call stuck on a dead connection fails after 3s instead
-			// of hanging; the SDK treats the timeout as retryable and tries again.
+			// of hanging.
 			config.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(3*time.Second)),
 			config.WithRetryMaxAttempts(5), // default is 3
 		)
