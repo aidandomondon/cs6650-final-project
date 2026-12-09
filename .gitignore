@@ -1,0 +1,10 @@
+# Terraform: provider binaries and local state (state can hold secrets)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+crash.log
+
+# Build output
+/sync/relay
