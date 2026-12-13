@@ -1,13 +1,16 @@
 // Command relay runs the whiteboard relay server.
 //
 //	go run ./cmd/relay                                  # in-memory store, :8080
+//	go run ./cmd/relay -addr :18082                     # listen on another port
 //	STORE=dynamo DYNAMO_TABLE=whiteboard-ops go run ./cmd/relay
 //
 // Settings come from environment variables: ADDR, STORE, DYNAMO_TABLE.
+// The -addr flag overrides ADDR.
 package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -31,7 +34,9 @@ func env(key, def string) string {
 }
 
 func main() {
-	addr := env("ADDR", ":8080")
+	addrFlag := flag.String("addr", env("ADDR", ":8080"), "listen address, e.g. :18082 (overrides ADDR)")
+	flag.Parse()
+	addr := *addrFlag
 	storeKind := env("STORE", "memory")
 	table := env("DYNAMO_TABLE", "whiteboard-ops")
 
