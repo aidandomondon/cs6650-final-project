@@ -8,3 +8,6 @@ crash.log
 
 # Build output
 /sync/relay
+
+# Replica local data
+replica/data/
