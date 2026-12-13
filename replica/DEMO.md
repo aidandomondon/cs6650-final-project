@@ -2,32 +2,28 @@
 
 Two browser whiteboards (Alice and Bob) sync through the relay. Alice goes offline, keeps drawing, and catches up when she reconnects. When both boards show the same hash, the replicas have converged.
 
-Run each block in its own PowerShell tab. You need Go installed. Start the relay first.
+Run each block in its own terminal tab (PowerShell on Windows, Terminal on macOS or Linux), starting from the repository root. You need Go installed. Start the relay first.
 
 ## 1. Relay (tab 1)
 
-```powershell
-cd C:\Users\shraa\relay-wt\sync
-```
-```powershell
+```sh
+cd sync
 go run ./cmd/relay -addr :18082
 ```
 
+The relay keeps strokes in memory by default, so restarting it clears the board.
+
 ## 2. Alice (tab 2, UI on port 9001)
 
-```powershell
-cd C:\Users\shraa\cs6650-final-project\replica
-```
-```powershell
+```sh
+cd replica
 go run ./cmd/replica -id alice -dir uitest -relay ws://localhost:18082/ws -ui 127.0.0.1:9001
 ```
 
 ## 3. Bob (tab 3, UI on port 9002)
 
-```powershell
-cd C:\Users\shraa\cs6650-final-project\replica
-```
-```powershell
+```sh
+cd replica
 go run ./cmd/replica -id bob -dir uitest -relay ws://localhost:18082/ws -ui 127.0.0.1:9002
 ```
 
@@ -51,28 +47,30 @@ Open http://127.0.0.1:9001 (Alice) and http://127.0.0.1:9002 (Bob) side by side.
 
 ## 5. Clean up
 
-Press Ctrl+C in all three tabs first. Windows will not delete a log while a replica still has it open.
+Press Ctrl+C in all three tabs first. Windows will not delete a log while a replica still has it open. Then, from the repository root:
 
 ```powershell
-Remove-Item -Recurse -Force C:\Users\shraa\cs6650-final-project\replica\uitest
+Remove-Item -Recurse -Force replica\uitest   # Windows
+```
+```sh
+rm -rf replica/uitest                         # macOS / Linux
 ```
 
 ## Scripted demo (one command, no browser)
 
 Starts the real relay, runs Alice and Bob, takes Alice offline, reconnects, restarts her from her log, and checks that the boards match at each step. It prints PASS or FAIL for each check and exits 0 only if everything passes.
 
-```powershell
-cd C:\Users\shraa\cs6650-final-project\replica
-```
-```powershell
+```sh
+cd replica
 go run ./cmd/demo
 ```
 
-It builds the relay from `..\..\relay-wt\sync` by default. Other options:
+It builds and starts the relay from `../sync` in this repository. To use a relay you already started (step 1), run `go run ./cmd/demo -relay-url ws://localhost:18082/ws` instead. All options:
 
 | Flag | Meaning |
 |---|---|
-| `-relay-dir <path>` | Folder of the relay module (has `cmd/relay`) |
+| `-relay-dir <path>` | Folder of the relay module (has `cmd/relay`, default `../sync`) |
+| `-port N` | Port for the relay the demo starts (default 18083) |
 | `-relay-url ws://localhost:18082/ws` | Use a relay that is already running instead of starting one |
 | `-online N` | Strokes each replica draws while both are online (default 20) |
 | `-offline N` | Strokes each replica draws while Alice is offline (default 50) |
@@ -83,7 +81,8 @@ It also prints timings: how long a stroke takes to appear on the other replica, 
 
 Leave out `-relay`. The Go online button stays greyed out and the board is saved only in your data folder.
 
-```powershell
+```sh
+cd replica
 go run ./cmd/replica -id me -dir data -ui 127.0.0.1:9001
 ```
 

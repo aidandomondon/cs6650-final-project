@@ -5,7 +5,7 @@
 // reconnects, restarts Alice from her log, and checks at each step that the
 // replicas hold the same board. It prints timings and exits 0 on PASS, 1 on FAIL.
 //
-//	go run ./cmd/demo -relay-dir ../../relay-wt/sync
+//	go run ./cmd/demo -relay-dir ../sync
 //	go run ./cmd/demo -relay-url ws://localhost:18082/ws
 package main
 
@@ -40,7 +40,7 @@ func check(name string, ok bool, detail string) {
 }
 
 func main() {
-	relayDir := flag.String("relay-dir", "../../relay-wt/sync", "folder of the relay module (has cmd/relay); the demo builds and runs it")
+	relayDir := flag.String("relay-dir", "../sync", "folder of the relay module (has cmd/relay); the demo builds and runs it")
 	relayURL := flag.String("relay-url", "", "use an already-running relay, e.g. ws://localhost:18082/ws (skips starting one)")
 	port := flag.Int("port", 18083, "port for the relay the demo starts")
 	online := flag.Int("online", 20, "strokes each replica draws while both are online")
