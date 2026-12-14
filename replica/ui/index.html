@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whiteboard replica</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #6b6b6b; --panel: #f3f3f1; --line: #d9d9d4;
+    --ink: #1f4fd8; --on: #1a7f37; --off: #b35900; --btn: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161616; --fg: #ececec; --muted: #9a9a9a; --panel: #212121; --line: #3a3a3a;
+      --ink: #7da2ff; --on: #4cc26b; --off: #f0a24a; --btn: #2b2b2b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 16px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-weight: 600; font-size: 13px;
+           border: 1px solid currentColor; }
+  .badge.on { color: var(--on); } .badge.off { color: var(--off); }
+  .spacer { flex: 1; }
+  button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--btn); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .tools button[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px;
+          overflow: auto; }
+  canvas { display: block; background: var(--bg); touch-action: none; cursor: crosshair;
+           max-width: 100%; border: 1px solid var(--line); }
+  dl { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+  dl div { display: flex; gap: 6px; } dt { margin: 0; } dd { margin: 0; color: var(--fg);
+           font-variant-numeric: tabular-nums; }
+  code { font-family: ui-monospace, Consolas, monospace; }
+  #msg { min-height: 1.4em; color: var(--off); margin-top: 8px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Whiteboard — <span id="id">…</span></h1>
+    <span id="link" class="badge off">offline</span>
+    <span class="spacer"></span>
+    <button id="toggle">Go online</button>
+  </header>
+
+  <div class="tools" role="toolbar" aria-label="Drawing tools">
+    <button data-tool="pen" aria-pressed="true">Pen</button>
+    <button data-tool="line" aria-pressed="false">Line</button>
+    <button data-tool="rect" aria-pressed="false">Rectangle</button>
+    <button data-tool="ellipse" aria-pressed="false">Ellipse</button>
+    <span class="hint">Press Esc while drawing to discard. Saved strokes can't be edited or erased.</span>
+  </div>
+
+  <div class="wrap"><canvas id="board" width="960" height="640"></canvas></div>
+
+  <dl>
+    <div><dt>Strokes</dt><dd id="ops">0</dd></div>
+    <div><dt>Not yet acknowledged</dt><dd id="pending">0</dd></div>
+    <div><dt>Board hash</dt><dd><code id="hash">—</code></dd></div>
+  </dl>
+  <div id="msg" role="status"></div>
+</main>
+
+<script>
+(() => {
+  const COLS = 120, ROWS = 80, CELL = 8;
+  const cv = document.getElementById('board'), ctx = cv.getContext('2d');
+  const $ = id => document.getElementById(id);
+  let remote = [];          // pixels from the replica
+  let mine = new Set();     // pixels in the stroke being drawn (shown immediately)
+  let linkOn = false, hasRelay = false;
+
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+  function paint() {
+    ctx.fillStyle = css('--bg'); ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = css('--ink');
+    for (const [x, y] of remote) if (x >= 0 && y >= 0 && x < COLS && y < ROWS)
+      ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+    for (const k of mine) { const [x, y] = k.split(',').map(Number); ctx.fillRect(x * CELL, y * CELL, CELL, CELL); }
+  }
+
+  async function refresh() {
+    try {
+      const s = await (await fetch('/api/state')).json();
+      remote = s.pixels; linkOn = s.connected; hasRelay = s.hasRelay;
+      $('id').textContent = s.id;
+      $('ops').textContent = s.ops; $('pending').textContent = s.pending;
+      $('hash').textContent = s.hash.slice(0, 12);
+      const l = $('link'); l.textContent = linkOn ? 'online' : 'offline'; l.className = 'badge ' + (linkOn ? 'on' : 'off');
+      const t = $('toggle'); t.textContent = linkOn ? 'Go offline' : 'Go online'; t.disabled = !hasRelay && !linkOn;
+      t.title = hasRelay ? '' : 'Start the replica with -relay to enable syncing';
+      paint();
+    } catch (e) { $('msg').textContent = 'Lost contact with the replica process.'; }
+  }
+
+  // Cells between two points (Bresenham), so fast mouse moves leave no gaps.
+  function cells(x0, y0, x1, y1) {
+    const out = [], dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1; let err = dx + dy;
+    for (;;) {
+      out.push([x0, y0]); if (x0 === x1 && y0 === y1) return out;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+  }
+  function cellAt(e) {
+    const r = cv.getBoundingClientRect();
+    const x = Math.floor((e.clientX - r.left) / r.width * COLS), y = Math.floor((e.clientY - r.top) / r.height * ROWS);
+    return [Math.min(COLS - 1, Math.max(0, x)), Math.min(ROWS - 1, Math.max(0, y))];
+  }
+
+  // Shapes are just strokes made of pixels, so they need nothing special in the CRDT.
+  function rectCells(a, b) {
+    const [x0, y0] = a, [x1, y1] = b;
+    return [...cells(x0, y0, x1, y0), ...cells(x1, y0, x1, y1), ...cells(x1, y1, x0, y1), ...cells(x0, y1, x0, y0)];
+  }
+  function ellipseCells(a, b) {
+    const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;
+    const rx = Math.abs(b[0] - a[0]) / 2, ry = Math.abs(b[1] - a[1]) / 2;
+    const n = Math.max(48, Math.ceil(4 * (rx + ry)));
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const t = (i / n) * 2 * Math.PI;
+      pts.push([Math.round(cx + rx * Math.cos(t)), Math.round(cy + ry * Math.sin(t))]);
+    }
+    const out = [];
+    for (let i = 1; i < pts.length; i++) out.push(...cells(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]));
+    return out;
+  }
+
+  let tool = 'pen';
+  document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => {
+    tool = b.dataset.tool;
+    document.querySelectorAll('[data-tool]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+
+  let drawing = false, last = null, start = null;
+  cv.addEventListener('pointerdown', e => {
+    drawing = true; cv.setPointerCapture(e.pointerId); last = start = cellAt(e);
+    mine = new Set([last.join(',')]); $('msg').textContent = ''; paint();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!drawing) return;
+    const c = cellAt(e);
+    if (c[0] === last[0] && c[1] === last[1]) return;
+    if (tool === 'pen') {
+      for (const p of cells(last[0], last[1], c[0], c[1])) mine.add(p.join(','));
+    } else {
+      const shape = tool === 'line' ? cells(start[0], start[1], c[0], c[1])
+                  : tool === 'rect' ? rectCells(start, c) : ellipseCells(start, c);
+      mine = new Set(shape.map(p => p.join(',')));
+    }
+    last = c; paint();
+  });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && drawing) {
+      drawing = false; mine = new Set(); paint();
+      $('msg').textContent = 'Stroke discarded (nothing was saved).';
+    }
+  });
+  async function finish() {
+    if (!drawing) return; drawing = false;
+    const pixels = [...mine].map(k => k.split(',').map(Number)); mine = new Set();
+    try {
+      const r = await fetch('/api/draw', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                           body: JSON.stringify({ pixels }) });
+      if (!r.ok) $('msg').textContent = await r.text();
+    } catch (e) { $('msg').textContent = 'Could not save the stroke.'; }
+    refresh();
+  }
+  cv.addEventListener('pointerup', finish);
+  cv.addEventListener('pointercancel', finish);
+
+  $('toggle').addEventListener('click', async () => {
+    $('msg').textContent = '';
+    const r = await fetch(linkOn ? '/api/disconnect' : '/api/connect', { method: 'POST' });
+    if (!r.ok) $('msg').textContent = await r.text();
+    refresh();
+  });
+
+  refresh(); setInterval(refresh, 400);
+})();
+</script>
+</body>
+</html>
